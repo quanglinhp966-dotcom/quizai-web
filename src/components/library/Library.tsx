@@ -15,10 +15,11 @@ import {
 } from "@/lib/storage";
 
 export function Library() {
-  const { quizzes, ready } = useQuizzes();
+  const { quizzes, setQuizzes, loading, error, reload } = useQuizzes();
   const attempts = useAttempts();
   const [tab, setTab] = useState<"active" | "trash">("active");
   const [query, setQuery] = useState("");
+  const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -27,7 +28,7 @@ export function Library() {
   const filtered = activeQuizzes.filter((q) => q.title.toLowerCase().includes(query.trim().toLowerCase()));
 
   function handleExport() {
-    const blob = new Blob([exportQuizzesJson()], { type: "application/json" });
+    const blob = new Blob([exportQuizzesJson(quizzes)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -37,33 +38,65 @@ export function Library() {
   }
 
   async function handleImport(file: File) {
+    setBusy(true);
+    setMessage(null);
     try {
-      const n = importQuizzesJson(await file.text());
-      setMessage({ type: "ok", text: `Đã nhập ${n} đề thi.` });
+      const n = await importQuizzesJson(await file.text());
+      await reload();
+      setMessage({ type: "ok", text: `Đã nhập ${n} đề thi lên ngân hàng đề.` });
     } catch (e) {
       setMessage({ type: "err", text: e instanceof Error ? e.message : "Không thể nhập file." });
     } finally {
+      setBusy(false);
       if (fileRef.current) fileRef.current.value = "";
     }
   }
 
-  function handleSoftDelete(id: string) {
-    softDeleteQuiz(id);
-    setMessage({ type: "ok", text: "Đã chuyển vào Thùng rác" });
+  async function handleSoftDelete(id: string) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await softDeleteQuiz(id);
+      const deletedAt = new Date().toISOString();
+      setQuizzes((prev) => prev.map((q) => (q.id === id ? { ...q, deletedAt } : q)));
+      setMessage({ type: "ok", text: "Đã chuyển vào Thùng rác." });
+    } catch (e) {
+      setMessage({ type: "err", text: e instanceof Error ? e.message : "Không thể chuyển vào Thùng rác." });
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function handleRestore(id: string) {
-    restoreQuiz(id);
-    setMessage({ type: "ok", text: "Đã khôi phục đề thi về Thư viện." });
+  async function handleRestore(id: string) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await restoreQuiz(id);
+      setQuizzes((prev) => prev.map((q) => (q.id === id ? { ...q, deletedAt: null } : q)));
+      setMessage({ type: "ok", text: "Đã khôi phục đề thi về Thư viện." });
+    } catch (e) {
+      setMessage({ type: "err", text: e instanceof Error ? e.message : "Không thể khôi phục đề thi." });
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function handlePermanentDelete(id: string, title: string) {
+  async function handlePermanentDelete(id: string, title: string) {
     if (!window.confirm(`Xóa vĩnh viễn đề "${title}"? Hành động này không thể hoàn tác.`)) return;
-    deleteQuiz(id);
-    setMessage({ type: "ok", text: "Đã xóa vĩnh viễn đề thi." });
+    setBusy(true);
+    setMessage(null);
+    try {
+      await deleteQuiz(id);
+      setQuizzes((prev) => prev.filter((q) => q.id !== id));
+      setMessage({ type: "ok", text: "Đã xóa vĩnh viễn đề thi." });
+    } catch (e) {
+      setMessage({ type: "err", text: e instanceof Error ? e.message : "Không thể xóa vĩnh viễn đề thi." });
+    } finally {
+      setBusy(false);
+    }
   }
 
-  function handleEmptyTrash() {
+  async function handleEmptyTrash() {
     if (
       !window.confirm(
         `Bạn có chắc muốn xóa vĩnh viễn toàn bộ ${trashedQuizzes.length} đề trong Thùng rác? Hành động này không thể hoàn tác.`,
@@ -71,8 +104,17 @@ export function Library() {
     ) {
       return;
     }
-    emptyTrash();
-    setMessage({ type: "ok", text: "Đã dọn sạch Thùng rác." });
+    setBusy(true);
+    setMessage(null);
+    try {
+      await emptyTrash();
+      setQuizzes((prev) => prev.filter((q) => !q.deletedAt));
+      setMessage({ type: "ok", text: "Đã dọn sạch Thùng rác." });
+    } catch (e) {
+      setMessage({ type: "err", text: e instanceof Error ? e.message : "Không thể dọn sạch Thùng rác." });
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -80,7 +122,7 @@ export function Library() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="text-2xl font-extrabold">Thư viện đề</h1>
-          <p className="text-white/70">Các đề trắc nghiệm của bạn được lưu ngay trên trình duyệt này.</p>
+          <p className="text-white/70">Ngân hàng đề trắc nghiệm dùng chung được đồng bộ trực tuyến qua Supabase.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-sm font-bold">
           <div className="flex rounded-xl bg-white/10 p-1" role="tablist" aria-label="Chế độ xem thư viện">
@@ -107,12 +149,18 @@ export function Library() {
               🗑 Thùng rác ({trashedQuizzes.length})
             </button>
           </div>
-          <button onClick={() => fileRef.current?.click()} className="rounded-xl bg-white/10 px-3 py-2 hover:bg-white/20">
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            disabled={busy}
+            className="rounded-xl bg-white/10 px-3 py-2 hover:bg-white/20 disabled:opacity-40"
+          >
             ⬆ Nhập JSON
           </button>
           <button
+            type="button"
             onClick={handleExport}
-            disabled={activeQuizzes.length === 0}
+            disabled={activeQuizzes.length === 0 || busy}
             className="rounded-xl bg-white/10 px-3 py-2 hover:bg-white/20 disabled:opacity-40"
           >
             ⬇ Xuất JSON
@@ -139,7 +187,29 @@ export function Library() {
         </p>
       )}
 
-      {tab === "active" ? (
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-red-400/30 bg-ans-red/20 px-4 py-3 text-red-100"
+        >
+          <p className="text-sm font-medium">⚠️ {error}</p>
+          <button
+            type="button"
+            onClick={() => void reload()}
+            disabled={loading}
+            className="rounded-xl bg-white/15 px-3 py-1.5 text-sm font-bold hover:bg-white/25 disabled:opacity-50"
+          >
+            🔄 Thử lại
+          </button>
+        </div>
+      )}
+
+      {loading ? (
+        <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80" role="status">
+          <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+          <span className="font-bold">Đang tải ngân hàng đề...</span>
+        </div>
+      ) : tab === "active" ? (
         <>
           {activeQuizzes.length > 0 && (
             <input
@@ -151,9 +221,7 @@ export function Library() {
             />
           )}
 
-          {!ready ? (
-            <p className="text-white/70">Đang tải…</p>
-          ) : activeQuizzes.length === 0 ? (
+          {activeQuizzes.length === 0 ? (
             <div className="rounded-3xl border border-white/10 bg-white/5 p-10 text-center">
               <div className="text-5xl">📚</div>
               <p className="mt-3 text-lg font-bold">Thư viện đang trống</p>
@@ -196,8 +264,9 @@ export function Library() {
                     </Link>
                     <button
                       type="button"
-                      onClick={() => handleSoftDelete(q.id)}
-                      className="rounded-lg bg-white/10 px-3 py-2 text-red-300 hover:bg-white/20"
+                      disabled={busy}
+                      onClick={() => void handleSoftDelete(q.id)}
+                      className="rounded-lg bg-white/10 px-3 py-2 text-red-300 hover:bg-white/20 disabled:opacity-50"
                     >
                       🗑 Xóa
                     </button>
@@ -216,17 +285,16 @@ export function Library() {
               </p>
               <button
                 type="button"
-                onClick={handleEmptyTrash}
-                className="rounded-xl bg-ans-red px-4 py-2 text-sm font-extrabold hover:brightness-110"
+                disabled={busy}
+                onClick={() => void handleEmptyTrash()}
+                className="rounded-xl bg-ans-red px-4 py-2 text-sm font-extrabold hover:brightness-110 disabled:opacity-50"
               >
                 🧹 Dọn sạch thùng rác
               </button>
             </div>
           )}
 
-          {!ready ? (
-            <p className="text-white/70">Đang tải…</p>
-          ) : trashedQuizzes.length === 0 ? (
+          {trashedQuizzes.length === 0 ? (
             <div className="rounded-3xl border border-white/10 bg-white/5 p-10 text-center">
               <div className="text-5xl">🗑</div>
               <p className="mt-3 text-lg font-bold">Thùng rác đang trống</p>
@@ -244,15 +312,17 @@ export function Library() {
                   <div className="mt-4 flex flex-wrap gap-2 text-sm font-bold">
                     <button
                       type="button"
-                      onClick={() => handleRestore(q.id)}
-                      className="rounded-lg bg-ans-green px-3 py-2 hover:brightness-110"
+                      disabled={busy}
+                      onClick={() => void handleRestore(q.id)}
+                      className="rounded-lg bg-ans-green px-3 py-2 hover:brightness-110 disabled:opacity-50"
                     >
                       ♻️ Khôi phục
                     </button>
                     <button
                       type="button"
-                      onClick={() => handlePermanentDelete(q.id, q.title)}
-                      className="rounded-lg bg-ans-red px-3 py-2 hover:brightness-110"
+                      disabled={busy}
+                      onClick={() => void handlePermanentDelete(q.id, q.title)}
+                      className="rounded-lg bg-ans-red px-3 py-2 hover:brightness-110 disabled:opacity-50"
                     >
                       🗑 Xóa vĩnh viễn
                     </button>

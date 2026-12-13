@@ -3,15 +3,41 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { PlayClient } from "@/components/play/PlayClient";
-import { useQuizzes } from "@/hooks/useQuizzes";
+import { useQuiz } from "@/hooks/useQuizzes";
 
 export default function PlayPage() {
   const { id } = useParams<{ id: string }>();
-  const { quizzes, ready } = useQuizzes();
+  const { quiz, loading, error, reload } = useQuiz(id);
 
-  if (!ready) return <p className="text-white/70">Đang tải…</p>;
+  if (loading) {
+    return (
+      <div className="flex items-center gap-3 rounded-2xl border border-white/10 bg-white/5 p-6 text-white/80" role="status">
+        <span className="h-5 w-5 animate-spin rounded-full border-2 border-white/40 border-t-white" />
+        <span className="font-bold">Đang tải đề thi...</span>
+      </div>
+    );
+  }
 
-  const quiz = quizzes.find((q) => q.id === id);
+  if (error) {
+    return (
+      <div role="alert" className="rounded-2xl border border-red-400/30 bg-ans-red/20 p-8 text-center text-red-100">
+        <p className="text-lg font-bold">⚠️ {error}</p>
+        <div className="mt-4 flex justify-center gap-3">
+          <button
+            type="button"
+            onClick={() => void reload()}
+            className="rounded-xl bg-white/15 px-4 py-2 font-bold hover:bg-white/25"
+          >
+            🔄 Thử lại
+          </button>
+          <Link href="/" className="rounded-xl bg-white px-4 py-2 font-bold text-brand-700">
+            Về thư viện đề
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   if (!quiz) {
     return (
       <div className="rounded-2xl bg-white/5 p-8 text-center">
@@ -22,5 +48,6 @@ export default function PlayPage() {
       </div>
     );
   }
+
   return <PlayClient quiz={quiz} />;
 }

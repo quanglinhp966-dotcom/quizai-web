@@ -96,16 +96,16 @@ export function ImporterClient() {
           notice={draft.notice}
           cancelLabel="← Quay lại"
           onCancel={() => setDraft(null)}
-          onSave={(title, questions) => {
-            createQuiz({ title, questions });
+          onSave={async (title, questions) => {
+            await createQuiz({ title, questions });
             router.push("/");
           }}
           continueLabel={`➡ Lưu Phần ${part} & lấy tiếp Phần ${part + 1}`}
           onSaveAndContinue={
             remaining
-              ? (title, questions) => {
+              ? async (title, questions) => {
                   const t = part === 1 && !/phần\s*1/i.test(title) ? `${title} (Phần 1)` : title;
-                  createQuiz({ title: t, questions });
+                  await createQuiz({ title: t, questions });
                   setText(remaining);
                   setFile(null);
                   setDraft(null);

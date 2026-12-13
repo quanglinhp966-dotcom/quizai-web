@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@google/genai": "^3.9.0",
+    "@supabase/supabase-js": "^2.120.0",
     "framer-motion": "^15.0.2",
     "jszip": "^3.10.2",
     "mammoth": "^1.13.1",

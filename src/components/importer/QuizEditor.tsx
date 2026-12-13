@@ -18,12 +18,12 @@ export function QuizEditor({
   onSaveAndContinue,
 }: {
   continueLabel?: string;
-  onSaveAndContinue?: (title: string, questions: Question[]) => void;
+  onSaveAndContinue?: (title: string, questions: Question[]) => void | Promise<void>;
   notice?: string;
   initialTitle: string;
   initialQuestions: Question[];
   saveLabel?: string;
-  onSave: (title: string, questions: Question[]) => void;
+  onSave: (title: string, questions: Question[]) => void | Promise<void>;
   onCancel: () => void;
   cancelLabel?: string;
 }) {
@@ -31,6 +31,7 @@ export function QuizEditor({
   const [questions, setQuestions] = useState<Question[]>(initialQuestions);
   const [errors, setErrors] = useState<string[]>([]);
   const [saveError, setSaveError] = useState("");
+  const [saving, setSaving] = useState(false);
   const [onlyFlagged, setOnlyFlagged] = useState(false);
 
   const update = (i: number, q: Question) => setQuestions((qs) => qs.map((x, k) => (k === i ? q : x)));
@@ -49,15 +50,18 @@ export function QuizEditor({
       return next;
     });
 
-  function handleSave(cb: (title: string, questions: Question[]) => void = onSave) {
+  async function handleSave(cb: (title: string, questions: Question[]) => void | Promise<void> = onSave) {
     const errs = validateQuiz(title, questions);
     setErrors(errs);
     setSaveError("");
     if (errs.length) return;
+    setSaving(true);
     try {
-      cb(title, questions);
+      await cb(title, questions);
     } catch (e) {
       setSaveError(e instanceof Error ? e.message : "Không thể lưu đề.");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -137,24 +141,31 @@ export function QuizEditor({
       )}
 
       <div className="sticky bottom-3 z-10 flex justify-end gap-2 rounded-2xl border border-white/10 bg-brand-900/90 p-3 backdrop-blur">
-        <button type="button" onClick={onCancel} className="rounded-xl bg-white/10 px-4 py-2.5 font-bold hover:bg-white/20">
+        <button
+          type="button"
+          onClick={onCancel}
+          disabled={saving}
+          className="rounded-xl bg-white/10 px-4 py-2.5 font-bold hover:bg-white/20 disabled:opacity-50"
+        >
           {cancelLabel}
         </button>
         {onSaveAndContinue && (
           <button
             type="button"
-            onClick={() => handleSave(onSaveAndContinue)}
-            className="rounded-xl bg-ans-blue px-5 py-2.5 font-extrabold hover:brightness-110"
+            onClick={() => void handleSave(onSaveAndContinue)}
+            disabled={saving}
+            className="rounded-xl bg-ans-blue px-5 py-2.5 font-extrabold hover:brightness-110 disabled:opacity-50"
           >
-            {continueLabel ?? "Lưu & tiếp tục"}
+            {saving ? "Đang lưu…" : (continueLabel ?? "Lưu & tiếp tục")}
           </button>
         )}
         <button
           type="button"
-          onClick={() => handleSave()}
-          className="rounded-xl bg-ans-green px-5 py-2.5 font-extrabold hover:brightness-110"
+          onClick={() => void handleSave()}
+          disabled={saving}
+          className="rounded-xl bg-ans-green px-5 py-2.5 font-extrabold hover:brightness-110 disabled:opacity-50"
         >
-          💾 {saveLabel}
+          {saving ? "⏳ Đang lưu…" : `💾 ${saveLabel}`}
         </button>
       </div>
     </div>
