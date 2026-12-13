@@ -2,21 +2,20 @@
 import { nanoid } from "nanoid";
 import { AiQuizSchema } from "@/lib/schemas";
 import { ANSWER_KEY_MARKER, MARK_TAG, splitAttachedKey } from "@/lib/answerKey";
+import { DEFAULT_MODELS_BY_MODE, isAllowedModel } from "@/lib/models";
 import type { Question, ImportMode } from "@/types/quiz";
 import { DEFAULT_TIME_LIMIT } from "@/types/quiz";
 
-const MODE_MODELS: Record<ImportMode, readonly string[]> = {
-  extract: ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite"],
-  generate: ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-};
-
-export function getModelsForMode(mode: ImportMode): string[] {
-  const custom = process.env.GEMINI_MODEL?.trim();
-  const base = MODE_MODELS[mode];
-  return Array.from(new Set(custom ? [custom, ...base] : base));
+export function getModelsForMode(mode: ImportMode, preferredModel?: string): string[] {
+  const base = DEFAULT_MODELS_BY_MODE[mode];
+  const candidate = preferredModel?.trim();
+  if (isAllowedModel(candidate)) {
+    return [candidate, ...base.filter((m) => m !== candidate)];
+  }
+  return [...base];
 }
 
-export const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || MODE_MODELS.extract[0];
+export const GEMINI_MODEL = DEFAULT_MODELS_BY_MODE.extract[0];
 const MODEL_TIMEOUT_MS = 35000;
 /** Kích thước đoạn gửi cho mỗi lần gọi (ký tự) */
 const CHUNK_SIZE_EXTRACT = 32000;
@@ -299,8 +298,9 @@ async function callGemini(
   chunk: string,
   count: number | undefined,
   avoid: string[] = [],
-): Promise<RawQuestion[] & { title?: string }> {
-  const models = getModelsForMode(mode);
+  preferredModel?: string,
+): Promise<{ questions: RawQuestion[]; title?: string; usedModel: string }> {
+  const models = getModelsForMode(mode, preferredModel);
   let lastError: unknown;
 
   for (let i = 0; i < models.length; i++) {
@@ -308,7 +308,7 @@ async function callGemini(
     try {
       const out = await callSingleModel(ai, model, mode, chunk, count, avoid);
       console.info(`[gemini] mode=${mode} model=${model} OK (${out.length} câu)`);
-      return out;
+      return { questions: out, title: out.title, usedModel: model };
     } catch (e) {
       lastError = e;
       const { reason, fallbackable } = getErrorReason(e);
@@ -330,7 +330,8 @@ export async function generateQuiz(opts: {
   text: string;
   count?: number;
   avoid?: string[];
-}): Promise<{ title: string; questions: Question[] }> {
+  model?: string;
+}): Promise<{ title: string; questions: Question[]; usedModel: string }> {
   const ai = getClient();
   // Bảng đáp án tổng hợp (nếu có) được gắn vào MỌI đoạn để AI luôn đối chiếu được
   const { body, key } = opts.mode === "extract" ? splitAttachedKey(opts.text) : { body: opts.text, key: "" };
@@ -342,13 +343,15 @@ export async function generateQuiz(opts: {
     opts.mode === "generate" ? Math.max(1, Math.ceil((opts.count ?? 10) / chunks.length)) : undefined;
 
   let title = "";
+  let usedModel = getModelsForMode(opts.mode, opts.model)[0];
   const seen = new Set<string>();
   const questions: Question[] = [];
 
   for (const chunk of chunks) {
-    const raw = await callGemini(ai, opts.mode, chunk, perChunk, opts.avoid);
-    if (!title && raw.title) title = raw.title.trim();
-    for (const r of raw) {
+    const res = await callGemini(ai, opts.mode, chunk, perChunk, opts.avoid, opts.model);
+    usedModel = res.usedModel;
+    if (!title && res.title) title = res.title.trim();
+    for (const r of res.questions) {
       const q = normalizeQuestion(r, opts.mode === "generate");
       if (!q) continue;
       const key = q.text.toLowerCase().replace(/\s+/g, " ");
@@ -369,6 +372,6 @@ export async function generateQuiz(opts: {
       422,
     );
   }
-  return { title: title || "Đề trắc nghiệm mới", questions: finalQuestions };
+  return { title: title || "Đề trắc nghiệm mới", questions: finalQuestions, usedModel };
 }
 

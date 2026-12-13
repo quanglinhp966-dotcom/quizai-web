@@ -13,6 +13,8 @@ export type Progress = {
 export type RunResult = {
   title: string;
   questions: Question[];
+  /** Model thực tế đã tạo thành công */
+  usedModels: string[];
   /** Lỗi khiến quá trình dừng sớm (nếu có) */
   error?: string;
   cancelled?: boolean;
@@ -52,7 +54,10 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-async function requestOnce(body: unknown, signal: AbortSignal): Promise<{ title: string; questions: Question[] }> {
+async function requestOnce(
+  body: unknown,
+  signal: AbortSignal,
+): Promise<{ title: string; questions: Question[]; usedModel?: string }> {
   let res: Response;
   try {
     res = await fetch("/api/generate-quiz", {
@@ -97,10 +102,11 @@ export async function runBatches(opts: {
   mode: ImportMode;
   text: string;
   count: number;
+  model?: string;
   signal: AbortSignal;
   onProgress: (p: Progress) => void;
 }): Promise<RunResult> {
-  const { mode, text, signal, onProgress } = opts;
+  const { mode, text, model, signal, onProgress } = opts;
   const total = Math.min(opts.count, MAX_QUESTION_COUNT);
 
   // Tối đa MAX_BATCHES đợt mỗi lượt; phần văn bản Mode A chưa xử lý được trả về để lấy tiếp (Phần 2)
@@ -112,6 +118,7 @@ export async function runBatches(opts: {
   let done = 0;
   let questions: Question[] = [];
   let title = "";
+  const usedModels: string[] = [];
   let error: string | undefined;
   let cancelled = false;
   let truncated = false;
@@ -139,11 +146,12 @@ export async function runBatches(opts: {
       const avoid =
         mode === "generate" && i > 0 ? questions.map((q) => q.text.slice(0, 100)).slice(-MAX_QUESTION_COUNT) : undefined;
       const res = await requestWithRetry(
-        { mode, text: plan[i].text, count: plan[i].count, avoid },
+        { mode, text: plan[i].text, count: plan[i].count, avoid, model },
         signal,
         (note) => progress(note),
       );
       if (!title && res.title) title = res.title;
+      if (res.usedModel && !usedModels.includes(res.usedModel)) usedModels.push(res.usedModel);
       questions = mergeQuestions(questions, res.questions);
       done = i + 1;
     } catch (e) {
@@ -183,6 +191,7 @@ export async function runBatches(opts: {
   return {
     title: title || "Đề trắc nghiệm mới",
     questions,
+    usedModels,
     error,
     cancelled,
     remainingText,

@@ -24,6 +24,8 @@ export const GenerateRequestSchema = z.object({
     .optional(),
   /** Danh sách câu đã tạo ở các đợt trước để tránh tạo trùng (chỉ Mode B) */
   avoid: z.array(z.string().max(300)).max(MAX_QUESTION_COUNT).optional(),
+  /** Model AI ưu tiên do người dùng chọn (kiểm tra whitelist ở server) */
+  model: z.string().optional(),
 });
 
 /** Cấu trúc câu hỏi do AI trả về */

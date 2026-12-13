@@ -3,6 +3,7 @@
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { MAX_TEXT_LENGTH, MAX_QUESTION_COUNT } from "@/lib/schemas";
+import { MODEL_OPTIONS, defaultModelForMode, type AllowedModel } from "@/lib/models";
 import { runBatches, type Progress } from "@/lib/batchRunner";
 import { createQuiz } from "@/lib/storage";
 import type { ImportMode, Question } from "@/types/quiz";
@@ -27,6 +28,7 @@ const MODES: { id: ImportMode; title: string; desc: string; icon: string }[] = [
 export function ImporterClient() {
   const router = useRouter();
   const [mode, setMode] = useState<ImportMode>("extract");
+  const [model, setModel] = useState<AllowedModel>(() => defaultModelForMode("extract"));
   const [text, setText] = useState("");
   const [file, setFile] = useState<LoadedFile | null>(null);
   const [count, setCount] = useState(10);
@@ -35,9 +37,15 @@ export function ImporterClient() {
   const [draft, setDraft] = useState<{
     title: string;
     questions: Question[];
+    usedModels?: string[];
     notice?: string;
     remainingText?: string;
   } | null>(null);
+
+  function switchMode(next: ImportMode) {
+    setMode(next);
+    setModel(defaultModelForMode(next));
+  }
   const [part, setPart] = useState(1);
   const [progress, setProgress] = useState<Progress | null>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -62,6 +70,7 @@ export function ImporterClient() {
         mode,
         text: source,
         count,
+        model,
         signal: controller.signal,
         onProgress: setProgress,
       });
@@ -70,6 +79,7 @@ export function ImporterClient() {
         setDraft({
           title: partNo > 1 ? `${result.title} (Phần ${partNo})` : result.title,
           questions: result.questions,
+          usedModels: result.usedModels,
           notice: result.notice,
           remainingText: result.remainingText,
         });
@@ -89,7 +99,12 @@ export function ImporterClient() {
     return (
       <div>
         <h1 className="mb-1 text-2xl font-extrabold">Duyệt & chỉnh sửa câu hỏi{part > 1 ? ` — Phần ${part}` : ""}</h1>
-        <p className="mb-4 text-white/70">Kiểm tra lại nội dung, sửa nếu cần rồi lưu vào thư viện đề.</p>
+        <p className="mb-2 text-white/70">Kiểm tra lại nội dung, sửa nếu cần rồi lưu vào thư viện đề.</p>
+        {draft.usedModels && draft.usedModels.length > 0 && (
+          <p className="mb-4 text-xs text-white/60">
+            🤖 Đã tạo bằng model: <span className="font-bold text-white/90">{draft.usedModels.join(", ")}</span>
+          </p>
+        )}
         <QuizEditor
           initialTitle={draft.title}
           initialQuestions={draft.questions}
@@ -135,7 +150,7 @@ export function ImporterClient() {
             type="button"
             role="radio"
             aria-checked={mode === m.id}
-            onClick={() => setMode(m.id)}
+            onClick={() => switchMode(m.id)}
             className={`rounded-2xl border-2 p-4 text-left transition ${
               mode === m.id ? "border-white bg-white/15" : "border-white/15 bg-white/5 hover:bg-white/10"
             }`}
@@ -145,6 +160,29 @@ export function ImporterClient() {
             <div className="text-sm text-white/70">{m.desc}</div>
           </button>
         ))}
+      </div>
+
+      <div className="rounded-2xl border border-white/10 bg-white/5 p-3">
+        <div className="mb-2 text-xs font-bold uppercase tracking-wide text-white/60">Model AI ưu tiên</div>
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Chọn model AI">
+          {MODEL_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="radio"
+              aria-checked={model === opt.id}
+              disabled={loading}
+              onClick={() => setModel(opt.id)}
+              className={`rounded-xl px-3 py-2 text-sm font-bold transition ${
+                model === opt.id
+                  ? "bg-white text-brand-700"
+                  : "bg-white/10 text-white/85 hover:bg-white/20"
+              } disabled:opacity-50`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <FileDropzone
