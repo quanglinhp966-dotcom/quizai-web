@@ -5,7 +5,19 @@ import { ANSWER_KEY_MARKER, MARK_TAG, splitAttachedKey } from "@/lib/answerKey";
 import type { Question, ImportMode } from "@/types/quiz";
 import { DEFAULT_TIME_LIMIT } from "@/types/quiz";
 
-export const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
+const MODE_MODELS: Record<ImportMode, readonly string[]> = {
+  extract: ["gemini-3.5-flash-lite", "gemini-3.6-flash", "gemini-3.1-flash-lite"],
+  generate: ["gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+};
+
+export function getModelsForMode(mode: ImportMode): string[] {
+  const custom = process.env.GEMINI_MODEL?.trim();
+  const base = MODE_MODELS[mode];
+  return Array.from(new Set(custom ? [custom, ...base] : base));
+}
+
+export const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || MODE_MODELS.extract[0];
+const MODEL_TIMEOUT_MS = 35000;
 /** Kích thước đoạn gửi cho mỗi lần gọi (ký tự) */
 const CHUNK_SIZE_EXTRACT = 32000;
 const CHUNK_SIZE_GENERATE = 60000;
@@ -168,11 +180,35 @@ function normalizeQuestion(q: RawQuestion, shuffleOptions: boolean): Question | 
   };
 }
 
+function getErrorReason(e: unknown): { status?: number; reason: string; fallbackable: boolean } {
+  if (e instanceof QuizApiError) {
+    return {
+      status: e.status,
+      reason: e.message,
+      fallbackable: e.status === 429 || e.status === 503 || e.status === 502 || e.status === 504,
+    };
+  }
+  const err = e as { status?: number; name?: string; message?: string; code?: string };
+  const status = err?.status;
+  const msg = (err?.message ?? "").replace(/\s+/g, " ").trim();
+  const isTimeout = err?.name === "TimeoutError" || err?.name === "AbortError" || msg === "MODEL_TIMEOUT";
+  const isNetwork =
+    !status &&
+    (err?.name === "TypeError" ||
+      /fetch failed|network|ECONNRESET|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket/i.test(msg + (err?.code ?? "")));
+  const fallbackable = status === 429 || status === 503 || status === 500 || status === 502 || status === 504 || isTimeout || isNetwork;
+  const reason = isTimeout
+    ? `timeout (${MODEL_TIMEOUT_MS / 1000}s)`
+    : status
+      ? `HTTP ${status}${msg ? `: ${msg.slice(0, 120)}` : ""}`
+      : `${err?.name ?? "Error"}: ${msg.slice(0, 120)}`;
+  return { status, reason, fallbackable };
+}
+
 function mapError(e: unknown): QuizApiError {
   if (e instanceof QuizApiError) return e;
   const err = e as { status?: number; message?: string; name?: string };
   const status = err?.status;
-  console.error("[gemini] Lỗi gọi API:", { name: err?.name, status, message: err?.message });
   const detail = `${status ? `[${status}] ` : `[${err?.name ?? "Error"}] `}${(err?.message ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
   if (status === 429) {
     return new QuizApiError("Đã vượt giới hạn sử dụng Gemini API (quota). Vui lòng thử lại sau ít phút.", 429);
@@ -189,8 +225,23 @@ function mapError(e: unknown): QuizApiError {
   return new QuizApiError(`Không thể gọi Gemini API. Chi tiết: ${detail}`, 502);
 }
 
-async function callGemini(
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("MODEL_TIMEOUT")), ms);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+async function callSingleModel(
   ai: GoogleGenAI,
+  model: string,
   mode: ImportMode,
   chunk: string,
   count: number | undefined,
@@ -209,16 +260,19 @@ async function callGemini(
   let lastError: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await ai.models.generateContent({
-        model: GEMINI_MODEL,
-        contents: `${task}\n\n"""\n${chunk}\n"""${avoidNote}`,
-        config: {
-          systemInstruction: instruction,
-          responseMimeType: "application/json",
-          responseSchema,
-          temperature: mode === "extract" ? 0.1 : 0.7,
-        },
-      });
+      const res = await withTimeout(
+        ai.models.generateContent({
+          model,
+          contents: `${task}\n\n"""\n${chunk}\n"""${avoidNote}`,
+          config: {
+            systemInstruction: instruction,
+            responseMimeType: "application/json",
+            responseSchema,
+            temperature: mode === "extract" ? 0.1 : 0.7,
+          },
+        }),
+        MODEL_TIMEOUT_MS,
+      );
       const raw = res.text;
       if (!raw) throw new Error("empty");
       const parsed = AiQuizSchema.parse(JSON.parse(raw));
@@ -227,14 +281,47 @@ async function callGemini(
       return out;
     } catch (e) {
       lastError = e;
-      const status = (e as { status?: number })?.status;
-      // chỉ thử lại với lỗi JSON/schema hoặc lỗi tạm thời
-      if (status && status !== 500 && status !== 503) break;
+      const isFormatErr =
+        e instanceof SyntaxError || (e as { name?: string })?.name === "ZodError" || (e as Error)?.message === "empty";
+      // Chỉ thử lại ngay trên cùng model nếu AI trả JSON/schema hỏng
+      if (!isFormatErr) break;
     }
   }
   if (lastError instanceof SyntaxError || (lastError as { name?: string })?.name === "ZodError" || (lastError as Error)?.message === "empty") {
     throw new QuizApiError("AI trả về dữ liệu không đúng định dạng. Vui lòng thử lại.", 502);
   }
+  throw lastError;
+}
+
+async function callGemini(
+  ai: GoogleGenAI,
+  mode: ImportMode,
+  chunk: string,
+  count: number | undefined,
+  avoid: string[] = [],
+): Promise<RawQuestion[] & { title?: string }> {
+  const models = getModelsForMode(mode);
+  let lastError: unknown;
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    try {
+      const out = await callSingleModel(ai, model, mode, chunk, count, avoid);
+      console.info(`[gemini] mode=${mode} model=${model} OK (${out.length} câu)`);
+      return out;
+    } catch (e) {
+      lastError = e;
+      const { reason, fallbackable } = getErrorReason(e);
+      const nextModel = models[i + 1];
+      if (fallbackable && nextModel) {
+        console.warn(`[gemini] mode=${mode} model=${model} thất bại (${reason}) -> chuyển sang ${nextModel}`);
+        continue;
+      }
+      console.error(`[gemini] mode=${mode} model=${model} thất bại (${reason}), dừng fallback.`);
+      break;
+    }
+  }
+
   throw mapError(lastError);
 }
 

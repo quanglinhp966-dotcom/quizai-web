@@ -3,7 +3,7 @@ import { generateQuiz, QuizApiError } from "@/lib/gemini";
 import { GenerateRequestSchema } from "@/lib/schemas";
 
 export const runtime = "nodejs";
-export const maxDuration = 300;
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   let body: unknown;
