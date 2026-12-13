@@ -1,0 +1,287 @@
+﻿import { GoogleGenAI, Type } from "@google/genai";
+import { nanoid } from "nanoid";
+import { AiQuizSchema } from "@/lib/schemas";
+import { ANSWER_KEY_MARKER, MARK_TAG, splitAttachedKey } from "@/lib/answerKey";
+import type { Question, ImportMode } from "@/types/quiz";
+import { DEFAULT_TIME_LIMIT } from "@/types/quiz";
+
+export const GEMINI_MODEL = process.env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
+/** Kích thước đoạn gửi cho mỗi lần gọi (ký tự) */
+const CHUNK_SIZE_EXTRACT = 32000;
+const CHUNK_SIZE_GENERATE = 60000;
+const MAX_CHUNKS = 20;
+
+export class QuizApiError extends Error {
+  status: number;
+  constructor(message: string, status = 500) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function getClient() {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey || !apiKey.trim()) {
+    throw new QuizApiError(
+      "Chưa cấu hình GEMINI_API_KEY. Hãy dán khóa vào file .env.local rồi khởi động lại server.",
+      500,
+    );
+  }
+  return new GoogleGenAI({ apiKey: apiKey.trim() });
+}
+
+/** JSON Schema (Structured Output) cho Gemini */
+const responseSchema = {
+  type: Type.OBJECT,
+  properties: {
+    title: { type: Type.STRING, description: "Tiêu đề ngắn gọn cho bộ câu hỏi" },
+    questions: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          text: { type: Type.STRING, description: "Nội dung câu hỏi" },
+          options: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            minItems: "4",
+            maxItems: "4",
+            description: "Đúng 4 đáp án (A, B, C, D), không kèm nhãn A./B./...",
+          },
+          correctIndex: { type: Type.INTEGER, description: "Chỉ số đáp án đúng: 0=A, 1=B, 2=C, 3=D" },
+          explanation: { type: Type.STRING, description: "Lời giải thích ngắn" },
+          confidence: {
+            type: Type.STRING,
+            enum: ["high", "low"],
+            description: "low nếu không chắc chắn về đáp án đúng",
+          },
+          confidenceNote: {
+            type: Type.STRING,
+            description: "Lý do ngắn gọn (tối đa 12 từ) khi confidence = low; chuỗi rỗng nếu high",
+          },
+        },
+        required: ["text", "options", "correctIndex", "explanation", "confidence", "confidenceNote"],
+        propertyOrdering: ["text", "options", "correctIndex", "explanation", "confidence", "confidenceNote"],
+      },
+    },
+  },
+  required: ["title", "questions"],
+  propertyOrdering: ["title", "questions"],
+};
+
+const SYSTEM_EXTRACT = `Bạn là công cụ bóc tách đề trắc nghiệm có sẵn từ văn bản thô, có thể bị lộn xộn định dạng (do copy từ PDF/Word).
+Quy tắc:
+- Chỉ lấy các câu hỏi trắc nghiệm CÓ TRONG văn bản. Tuyệt đối không bịa thêm câu hỏi mới.
+- Giữ nguyên nội dung gốc (ngôn ngữ, thuật ngữ, số liệu), chỉ sửa lỗi xuống dòng/định dạng.
+- Mỗi câu phải có đúng 4 đáp án theo thứ tự A, B, C, D. Bỏ nhãn "A.", "B)", "1-"... khỏi nội dung đáp án.
+- Xác định đáp án đúng theo THỨ TỰ ƯU TIÊN sau:
+  1) Nhãn ${MARK_TAG} đứng ngay trước một phương án: đó là phương án được in đậm/gạch chân/tô màu trong file gốc => CHÍNH LÀ đáp án đúng (ưu tiên cao nhất). Hãy XÓA nhãn ${MARK_TAG} khỏi nội dung câu hỏi và đáp án.
+  2) Bảng đáp án tổng hợp (phần sau dòng "${ANSWER_KEY_MARKER}", dạng 1A 2B, 1.A 2.B, Câu 1: C...): đối chiếu theo SỐ THỨ TỰ câu hỏi gốc (ví dụ "Câu 27" => mục 27 của bảng). Bảng này chỉ để tra đáp án, KHÔNG phải câu hỏi.
+  3) Các dấu hiệu khác ngay trong câu: dấu *, ký hiệu ✓/✔, dòng "Đáp án: B", "Chọn: C" hoặc lời giải kèm theo.
+- Chỉ khi KHÔNG có bất kỳ dấu hiệu nào ở trên, mới tự suy luận đáp án hợp lý nhất và đặt confidence = "low", confidenceNote = lý do rất ngắn (ví dụ "Đề không có đáp án, AI tự suy luận"). Nếu đáp án lấy từ dấu hiệu trong văn bản thì confidence = "high" và confidenceNote = "".
+- Nếu các dấu hiệu mâu thuẫn nhau (ví dụ nhãn khác bảng đáp án), ưu tiên nhãn ${MARK_TAG}, đặt confidence = "low" và ghi lý do mâu thuẫn.
+- Nếu câu hỏi có ít hơn 4 đáp án, hãy bỏ qua câu đó; nếu nhiều hơn 4, chỉ giữ 4 đáp án phù hợp nhất.
+- explanation: giải thích ngắn (1-2 câu) vì sao đáp án đó đúng; nếu văn bản đã có lời giải thì dùng lại.
+- title: đặt tiêu đề ngắn gọn theo chủ đề của đề.
+Trả lời bằng tiếng Việt cho phần title/explanation (trừ khi đề gốc dùng ngôn ngữ khác).`;
+
+const SYSTEM_GENERATE = `Bạn là giáo viên giỏi, chuyên soạn câu hỏi trắc nghiệm từ tài liệu.
+Quy tắc:
+- Dựa HOÀN TOÀN vào thông tin trong văn bản (đoạn văn, ghi chú, hoặc các câu hỏi tự luận). Với câu hỏi tự luận, hãy biến nó thành câu trắc nghiệm với đáp án đúng là câu trả lời chính xác.
+- Mỗi câu có đúng 4 đáp án: 1 đúng và 3 đáp án nhiễu hợp lý (cùng loại, cùng độ dài tương đương, dễ gây nhầm lẫn nhưng chắc chắn sai). Không dùng "Tất cả các đáp án trên" hay "Không có đáp án nào đúng".
+- Đáp án đúng phải nằm ở các vị trí khác nhau (phân bố ngẫu nhiên giữa A, B, C, D).
+- Câu hỏi rõ ràng, độc lập (không phụ thuộc vào "đoạn văn trên"), chỉ có một đáp án đúng.
+- Không kèm nhãn "A.", "B."... trong nội dung đáp án.
+- explanation: 1-2 câu giải thích ngắn gọn vì sao đáp án đúng.
+- confidence = "high" cho các câu có căn cứ rõ ràng trong văn bản; confidenceNote = "" khi high, còn nếu low thì ghi lý do rất ngắn.
+- Viết bằng ngôn ngữ của văn bản gốc (mặc định tiếng Việt). title: tiêu đề ngắn gọn theo chủ đề.`;
+
+/** Chia văn bản dài thành các đoạn theo ranh giới dòng */
+export function chunkText(text: string, size = CHUNK_SIZE_EXTRACT): string[] {
+  if (text.length <= size) return [text];
+  const chunks: string[] = [];
+  let current = "";
+  for (const line of text.split(/\r?\n/)) {
+    if (current.length + line.length + 1 > size && current) {
+      chunks.push(current);
+      current = "";
+    }
+    // dòng đơn quá dài: cắt cứng
+    if (line.length > size) {
+      for (let i = 0; i < line.length; i += size) chunks.push(line.slice(i, i + size));
+    } else {
+      current += (current ? "\n" : "") + line;
+    }
+  }
+  if (current) chunks.push(current);
+  return chunks;
+}
+
+const LABEL_PREFIX = /^\s*(?:\(?[A-Da-d]\s*[.):\-]|\(?[1-4]\s*[.):])\s+/;
+
+function shuffle<T>(arr: T[]): T[] {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+type RawQuestion = {
+  text: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+  confidence: "high" | "low";
+  confidenceNote?: string;
+};
+
+function stripMark(s: string): string {
+  return s.split(MARK_TAG).join("").replace(/\s{2,}/g, " ").trim();
+}
+
+function normalizeQuestion(q: RawQuestion, shuffleOptions: boolean): Question | null {
+  const text = stripMark(q.text);
+  let options = q.options.map((o) => stripMark(o).replace(LABEL_PREFIX, "").trim());
+  if (!text || options.some((o) => !o)) return null;
+  if (new Set(options.map((o) => o.toLowerCase())).size < 4) return null;
+
+  let correctIndex = q.correctIndex;
+  if (shuffleOptions) {
+    const tagged = options.map((o, i) => ({ o, correct: i === correctIndex }));
+    const mixed = shuffle(tagged);
+    options = mixed.map((t) => t.o);
+    correctIndex = mixed.findIndex((t) => t.correct);
+  }
+
+  return {
+    id: nanoid(10),
+    text,
+    options: options as Question["options"],
+    correctIndex: correctIndex as Question["correctIndex"],
+    explanation: q.explanation.trim(),
+    timeLimit: DEFAULT_TIME_LIMIT,
+    confidence: q.confidence,
+    confidenceNote:
+      q.confidence === "low" ? stripMark(q.confidenceNote ?? "") || "AI không chắc chắn về đáp án đúng" : undefined,
+  };
+}
+
+function mapError(e: unknown): QuizApiError {
+  if (e instanceof QuizApiError) return e;
+  const err = e as { status?: number; message?: string; name?: string };
+  const status = err?.status;
+  console.error("[gemini] Lỗi gọi API:", { name: err?.name, status, message: err?.message });
+  const detail = `${status ? `[${status}] ` : `[${err?.name ?? "Error"}] `}${(err?.message ?? "").replace(/\s+/g, " ").slice(0, 300)}`;
+  if (status === 429) {
+    return new QuizApiError("Đã vượt giới hạn sử dụng Gemini API (quota). Vui lòng thử lại sau ít phút.", 429);
+  }
+  if (status === 400 && /API key/i.test(err?.message ?? "")) {
+    return new QuizApiError("GEMINI_API_KEY không hợp lệ. Hãy kiểm tra lại khóa trong .env.local.", 401);
+  }
+  if (status === 401 || status === 403) {
+    return new QuizApiError("Khóa GEMINI_API_KEY không có quyền truy cập hoặc đã bị từ chối.", 401);
+  }
+  if (status === 503) {
+    return new QuizApiError("Mô hình Gemini đang quá tải. Vui lòng thử lại sau.", 503);
+  }
+  return new QuizApiError(`Không thể gọi Gemini API. Chi tiết: ${detail}`, 502);
+}
+
+async function callGemini(
+  ai: GoogleGenAI,
+  mode: ImportMode,
+  chunk: string,
+  count: number | undefined,
+  avoid: string[] = [],
+): Promise<RawQuestion[] & { title?: string }> {
+  const instruction = mode === "extract" ? SYSTEM_EXTRACT : SYSTEM_GENERATE;
+  const task =
+    mode === "extract"
+      ? "Hãy bóc tách tất cả câu hỏi trắc nghiệm trong văn bản sau:"
+      : `Hãy tạo đúng ${count ?? 10} câu hỏi trắc nghiệm từ nội dung sau:`;
+  const avoidNote =
+    mode === "generate" && avoid.length > 0
+      ? `\n\nCÁC CÂU ĐÃ TẠO TRƯỚC ĐÓ (tuyệt đối không tạo lại câu trùng hoặc hỏi cùng một ý với các câu này, hãy khai thác các ý khác của nội dung):\n${avoid.map((a) => `- ${a}`).join("\n")}`
+      : "";
+
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await ai.models.generateContent({
+        model: GEMINI_MODEL,
+        contents: `${task}\n\n"""\n${chunk}\n"""${avoidNote}`,
+        config: {
+          systemInstruction: instruction,
+          responseMimeType: "application/json",
+          responseSchema,
+          temperature: mode === "extract" ? 0.1 : 0.7,
+        },
+      });
+      const raw = res.text;
+      if (!raw) throw new Error("empty");
+      const parsed = AiQuizSchema.parse(JSON.parse(raw));
+      const out = parsed.questions as RawQuestion[] & { title?: string };
+      out.title = parsed.title;
+      return out;
+    } catch (e) {
+      lastError = e;
+      const status = (e as { status?: number })?.status;
+      // chỉ thử lại với lỗi JSON/schema hoặc lỗi tạm thời
+      if (status && status !== 500 && status !== 503) break;
+    }
+  }
+  if (lastError instanceof SyntaxError || (lastError as { name?: string })?.name === "ZodError" || (lastError as Error)?.message === "empty") {
+    throw new QuizApiError("AI trả về dữ liệu không đúng định dạng. Vui lòng thử lại.", 502);
+  }
+  throw mapError(lastError);
+}
+
+export async function generateQuiz(opts: {
+  mode: ImportMode;
+  text: string;
+  count?: number;
+  avoid?: string[];
+}): Promise<{ title: string; questions: Question[] }> {
+  const ai = getClient();
+  // Bảng đáp án tổng hợp (nếu có) được gắn vào MỌI đoạn để AI luôn đối chiếu được
+  const { body, key } = opts.mode === "extract" ? splitAttachedKey(opts.text) : { body: opts.text, key: "" };
+  const chunkSize = opts.mode === "extract" ? CHUNK_SIZE_EXTRACT : CHUNK_SIZE_GENERATE;
+  const chunks = chunkText(body, chunkSize)
+    .slice(0, MAX_CHUNKS)
+    .map((c) => (key ? `${c}\n\n${ANSWER_KEY_MARKER}\n${key}` : c));
+  const perChunk =
+    opts.mode === "generate" ? Math.max(1, Math.ceil((opts.count ?? 10) / chunks.length)) : undefined;
+
+  let title = "";
+  const seen = new Set<string>();
+  const questions: Question[] = [];
+
+  for (const chunk of chunks) {
+    const raw = await callGemini(ai, opts.mode, chunk, perChunk, opts.avoid);
+    if (!title && raw.title) title = raw.title.trim();
+    for (const r of raw) {
+      const q = normalizeQuestion(r, opts.mode === "generate");
+      if (!q) continue;
+      const key = q.text.toLowerCase().replace(/\s+/g, " ");
+      if (seen.has(key)) continue;
+      seen.add(key);
+      questions.push(q);
+    }
+  }
+
+  const finalQuestions =
+    opts.mode === "generate" && opts.count ? questions.slice(0, opts.count) : questions;
+
+  if (finalQuestions.length === 0) {
+    throw new QuizApiError(
+      opts.mode === "extract"
+        ? "Không tìm thấy câu hỏi trắc nghiệm nào trong văn bản. Hãy thử chế độ \"Tạo trắc nghiệm từ thông tin\"."
+        : "AI không tạo được câu hỏi nào từ nội dung này. Hãy thử với nội dung dài hơn hoặc rõ ràng hơn.",
+      422,
+    );
+  }
+  return { title: title || "Đề trắc nghiệm mới", questions: finalQuestions };
+}
+
