@@ -60,6 +60,7 @@ export const StoredQuizSchema = z.object({
   questions: z.array(StoredQuestionSchema),
   createdAt: z.number(),
   updatedAt: z.number(),
+  deletedAt: z.string().nullable().optional(),
 });
 
 export const StoredQuizListSchema = z.array(StoredQuizSchema);

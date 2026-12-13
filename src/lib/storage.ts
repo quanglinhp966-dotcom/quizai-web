@@ -90,12 +90,33 @@ export function updateQuiz(id: string, input: { title: string; description?: str
   write(list);
 }
 
+export function softDeleteQuiz(id: string) {
+  const now = new Date().toISOString();
+  write(getSnapshot().map((q) => (q.id === id ? { ...q, deletedAt: now } : q)));
+}
+
+export function restoreQuiz(id: string) {
+  write(
+    getSnapshot().map((q) => {
+      if (q.id !== id) return q;
+      const rest = { ...q };
+      delete rest.deletedAt;
+      return rest;
+    }),
+  );
+}
+
 export function deleteQuiz(id: string) {
   write(getSnapshot().filter((q) => q.id !== id));
 }
 
+export function emptyTrash() {
+  write(getSnapshot().filter((q) => !q.deletedAt));
+}
+
 export function exportQuizzesJson(): string {
-  return JSON.stringify({ version: 1, quizzes: getSnapshot() }, null, 2);
+  const active = getSnapshot().filter((q) => !q.deletedAt);
+  return JSON.stringify({ version: 1, quizzes: active }, null, 2);
 }
 
 /** Nhập đề từ file JSON sao lưu. Trả về số đề đã nhập. */
@@ -111,7 +132,11 @@ export function importQuizzesJson(json: string): number {
   if (!parsed.success) throw new Error("File không đúng định dạng đề thi của ứng dụng.");
 
   const existing = new Set(getSnapshot().map((q) => q.id));
-  const incoming = (parsed.data as Quiz[]).map((q) => (existing.has(q.id) ? { ...q, id: nanoid(10) } : q));
+  const incoming = (parsed.data as Quiz[]).map((q) => {
+    const clean = { ...q };
+    delete clean.deletedAt;
+    return existing.has(clean.id) ? { ...clean, id: nanoid(10) } : clean;
+  });
   if (incoming.length === 0) return 0;
   write([...incoming, ...getSnapshot()]);
   return incoming.length;

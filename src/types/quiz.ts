@@ -22,6 +22,7 @@ export type Quiz = {
   questions: Question[];
   createdAt: number;
   updatedAt: number;
+  deletedAt?: string | null;
 };
 
 export type ImportMode = "extract" | "generate";
