@@ -9,6 +9,7 @@ import { createQuiz } from "@/lib/storage";
 import type { ImportMode, Question } from "@/types/quiz";
 import { FileDropzone, type LoadedFile } from "./FileDropzone";
 import { QuizEditor } from "./QuizEditor";
+import { ThemeButton } from "@/components/ThemeProvider";
 
 const MODES: { id: ImportMode; title: string; desc: string; icon: string }[] = [
   {
@@ -108,6 +109,7 @@ export function ImporterClient() {
         <QuizEditor
           initialTitle={draft.title}
           initialQuestions={draft.questions}
+          initialModel={model}
           notice={draft.notice}
           cancelLabel="← Quay lại"
           onCancel={() => setDraft(null)}
@@ -135,12 +137,15 @@ export function ImporterClient() {
 
   return (
     <div className="space-y-5">
-      <div>
-        <h1 className="text-2xl font-extrabold">Tạo đề bằng AI</h1>
-        <p className="text-white/70">
-          Dán văn bản hoặc tải file, chọn chế độ rồi để Gemini xử lý. Tối đa {MAX_QUESTION_COUNT} câu mỗi lượt, tự chia
-          đợt (mỗi đợt ≤ 25 câu, nghỉ 4 giây giữa các đợt để tránh giới hạn tốc độ của Free tier).
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-extrabold">Tạo đề bằng AI</h1>
+          <p className="text-white/70">
+            Dán văn bản hoặc tải file, chọn chế độ rồi để Gemini xử lý. Tối đa {MAX_QUESTION_COUNT} câu mỗi lượt, tự chia
+            đợt (mỗi đợt ≤ 25 câu, nghỉ 4 giây giữa các đợt để tránh giới hạn tốc độ của Free tier).
+          </p>
+        </div>
+        <ThemeButton />
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2" role="radiogroup" aria-label="Chế độ">

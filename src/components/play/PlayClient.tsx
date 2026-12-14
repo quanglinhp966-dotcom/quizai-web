@@ -20,6 +20,7 @@ import { Countdown } from "./Countdown";
 import { Lobby } from "./Lobby";
 import { QuestionScreen } from "./QuestionScreen";
 import { Summary } from "./Summary";
+import { ThemeButton } from "@/components/ThemeProvider";
 
 export function PlayClient({ quiz }: { quiz: Quiz }) {
   const router = useRouter();
@@ -127,6 +128,7 @@ export function PlayClient({ quiz }: { quiz: Quiz }) {
         >
           {muted ? "🔇" : "🔊"}
         </button>
+        <ThemeButton compact />
       </div>
 
       <AnimatePresence mode="wait">

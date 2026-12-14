@@ -3,6 +3,7 @@
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { QuizEditor } from "@/components/importer/QuizEditor";
+import { ThemeButton } from "@/components/ThemeProvider";
 import { useQuiz } from "@/hooks/useQuizzes";
 import { updateQuiz } from "@/lib/storage";
 
@@ -53,10 +54,14 @@ export default function EditQuizPage() {
 
   return (
     <div>
-      <h1 className="mb-4 text-2xl font-extrabold">Sửa đề thi</h1>
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <h1 className="text-2xl font-extrabold">Sửa đề thi</h1>
+        <ThemeButton />
+      </div>
       <QuizEditor
         initialTitle={quiz.title}
         initialQuestions={quiz.questions}
+        description={quiz.description}
         saveLabel="Lưu thay đổi"
         onCancel={() => router.push("/")}
         onSave={async (title, questions) => {

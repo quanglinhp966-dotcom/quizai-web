@@ -1,7 +1,9 @@
 ﻿import { GoogleGenAI, Type } from "@google/genai";
 import { nanoid } from "nanoid";
+import { z } from "zod";
 import { AiQuizSchema } from "@/lib/schemas";
 import { ANSWER_KEY_MARKER, MARK_TAG, splitAttachedKey } from "@/lib/answerKey";
+import type { ChatHistoryItem, ChatOperation } from "@/lib/chatEdit";
 import { DEFAULT_MODELS_BY_MODE, isAllowedModel } from "@/lib/models";
 import type { Question, ImportMode } from "@/types/quiz";
 import { DEFAULT_TIME_LIMIT } from "@/types/quiz";
@@ -373,5 +375,231 @@ export async function generateQuiz(opts: {
     );
   }
   return { title: title || "Đề trắc nghiệm mới", questions: finalQuestions, usedModel };
+}
+
+const chatQuestionItemSchema = {
+  type: Type.OBJECT,
+  properties: {
+    text: { type: Type.STRING, description: "Nội dung câu hỏi" },
+    options: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+      minItems: "4",
+      maxItems: "4",
+      description: "Đúng 4 đáp án A, B, C, D (không kèm nhãn A./B.)",
+    },
+    correctIndex: { type: Type.INTEGER, description: "Chỉ số đáp án đúng (0=A, 1=B, 2=C, 3=D)" },
+    explanation: { type: Type.STRING, description: "Lời giải thích ngắn gọn" },
+    timeLimit: { type: Type.INTEGER, description: "Thời gian trả lời tính bằng giây (mặc định 20)" },
+  },
+  required: ["text", "options", "correctIndex", "explanation"],
+};
+
+const chatEditResponseSchema = {
+  type: Type.OBJECT,
+  properties: {
+    reply: {
+      type: Type.STRING,
+      description: "Câu trả lời ngắn gọn bằng tiếng Việt giải thích những gì AI vừa sửa hoặc trả lời thắc mắc",
+    },
+    operations: {
+      type: Type.ARRAY,
+      description: "Danh sách thao tác cập nhật lên bộ câu hỏi (để rỗng [] nếu chỉ trả lời câu hỏi)",
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          type: {
+            type: Type.STRING,
+            enum: ["update", "add", "delete", "replace_all"],
+          },
+          index: { type: Type.INTEGER, description: "Chỉ số 0-based của câu cần update hoặc delete" },
+          id: { type: Type.STRING, description: "ID của câu cần update hoặc delete (nếu có)" },
+          indices: {
+            type: Type.ARRAY,
+            items: { type: Type.INTEGER },
+            description: "Danh sách chỉ số 0-based khi xóa nhiều câu",
+          },
+          ids: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: "Danh sách ID khi xóa nhiều câu",
+          },
+          patch: {
+            type: Type.OBJECT,
+            description: "Chỉ dùng cho type=update: các trường cần thay đổi của câu hỏi",
+            properties: {
+              text: { type: Type.STRING },
+              options: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                minItems: "4",
+                maxItems: "4",
+              },
+              correctIndex: { type: Type.INTEGER },
+              explanation: { type: Type.STRING },
+              timeLimit: { type: Type.INTEGER },
+            },
+          },
+          questions: {
+            type: Type.ARRAY,
+            description: "Dùng cho type=add hoặc type=replace_all",
+            items: chatQuestionItemSchema,
+          },
+        },
+        required: ["type"],
+      },
+    },
+  },
+  required: ["reply", "operations"],
+};
+
+const ChatQuestionZ = z.object({
+  text: z.string().min(1),
+  options: z.tuple([z.string(), z.string(), z.string(), z.string()]),
+  correctIndex: z.number().int().min(0).max(3) as z.ZodType<0 | 1 | 2 | 3>,
+  explanation: z.string().optional().default(""),
+  timeLimit: z.number().int().min(5).max(300).optional(),
+});
+
+const ChatPatchZ = z.object({
+  text: z.string().optional(),
+  options: z.tuple([z.string(), z.string(), z.string(), z.string()]).optional(),
+  correctIndex: (z.number().int().min(0).max(3) as z.ZodType<0 | 1 | 2 | 3>).optional(),
+  explanation: z.string().optional(),
+  timeLimit: z.number().int().min(5).max(300).optional(),
+});
+
+const ChatOpZ = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("update"),
+    index: z.number().int().min(0).optional(),
+    id: z.string().optional(),
+    patch: ChatPatchZ,
+  }),
+  z.object({
+    type: z.literal("add"),
+    questions: z.array(ChatQuestionZ),
+  }),
+  z.object({
+    type: z.literal("delete"),
+    index: z.number().int().min(0).optional(),
+    id: z.string().optional(),
+    indices: z.array(z.number().int().min(0)).optional(),
+    ids: z.array(z.string()).optional(),
+  }),
+  z.object({
+    type: z.literal("replace_all"),
+    questions: z.array(ChatQuestionZ),
+  }),
+]);
+
+const ChatEditResultZ = z.object({
+  reply: z.string(),
+  operations: z.array(ChatOpZ).default([]),
+});
+
+const SYSTEM_CHAT_EDIT = `Bạn là Trợ lý AI chuyên biên tập và cải thiện bộ câu hỏi trắc nghiệm tiếng Việt.
+Quy tắc BẮT BUỘC:
+- Trả về JSON đúng schema gồm "reply" (tiếng Việt, ngắn gọn) và "operations" (mảng thao tác).
+- Ưu tiên dùng "update", "add", "delete" để CHỈ xuất những câu bị thay đổi, KHÔNG dùng "replace_all" trừ khi người dùng yêu cầu viết lại hoặc dịch TOÀN BỘ bộ đề.
+- Nếu người dùng chỉ hỏi kiến thức hoặc hỏi ý kiến mà không yêu cầu sửa đề, trả về "operations": [].
+- Với "update": cung cấp "index" (0-based, tức Câu 1 có index = 0) và/hoặc "id" chính xác theo danh sách hiện tại, chỉ điền các trường thay đổi trong "patch".
+- Với "add": mỗi câu phải có đúng 4 đáp án hợp lý (không kèm nhãn A./B.), 1 đáp án đúng (correctIndex 0-3) và lời giải thích ngắn.
+- Với "delete": ưu tiên dùng "indices" hoặc "ids" đúng với danh sách câu hỏi hiện tại.`;
+
+export async function chatEditQuiz(opts: {
+  message: string;
+  title?: string;
+  description?: string;
+  questions: Question[];
+  history?: ChatHistoryItem[];
+  model?: string;
+}): Promise<{ reply: string; operations: ChatOperation[]; usedModel: string }> {
+  const ai = getClient();
+  const models = getModelsForMode("generate", opts.model);
+  const recentHistory = (opts.history ?? []).slice(-4);
+
+  const compactQuestions = opts.questions.map((q, index) => ({
+    index,
+    id: q.id,
+    text: q.text,
+    options: q.options,
+    correctIndex: q.correctIndex,
+    explanation: q.explanation,
+    timeLimit: q.timeLimit,
+  }));
+
+  const historyText =
+    recentHistory.length > 0
+      ? `Lịch sử trao đổi gần nhất:\n${recentHistory.map((h) => `${h.role === "user" ? "Người dùng" : "Trợ lý"}: ${h.content}`).join("\n")}\n\n`
+      : "";
+
+  const prompt = `Tiêu đề đề: ${opts.title?.trim() || "(chưa đặt)"}
+${opts.description?.trim() ? `Mô tả: ${opts.description.trim()}\n` : ""}Danh sách câu hỏi hiện tại (${compactQuestions.length} câu, index bắt đầu từ 0):
+${JSON.stringify(compactQuestions)}
+
+${historyText}Yêu cầu mới của người dùng:
+"""
+${opts.message.trim()}
+"""`;
+
+  let lastError: unknown;
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    try {
+      let formatErr: unknown;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const res = await withTimeout(
+            ai.models.generateContent({
+              model,
+              contents: prompt,
+              config: {
+                systemInstruction: SYSTEM_CHAT_EDIT,
+                responseMimeType: "application/json",
+                responseSchema: chatEditResponseSchema,
+                temperature: 0.4,
+              },
+            }),
+            MODEL_TIMEOUT_MS,
+          );
+          const raw = res.text;
+          if (!raw) throw new Error("empty");
+          const parsed = ChatEditResultZ.parse(JSON.parse(raw));
+          console.info(`[gemini] mode=chat-edit model=${model} OK (ops=${parsed.operations.length})`);
+          return {
+            reply: parsed.reply.trim() || "Đã xử lý yêu cầu của bạn.",
+            operations: parsed.operations as ChatOperation[],
+            usedModel: model,
+          };
+        } catch (e) {
+          formatErr = e;
+          const isFormatErr =
+            e instanceof SyntaxError || (e as { name?: string })?.name === "ZodError" || (e as Error)?.message === "empty";
+          if (!isFormatErr) throw e;
+        }
+      }
+      throw formatErr;
+    } catch (e) {
+      lastError = e;
+      const { reason, fallbackable } = getErrorReason(e);
+      const nextModel = models[i + 1];
+      if (fallbackable && nextModel) {
+        console.warn(`[gemini] mode=chat-edit model=${model} thất bại (${reason}) -> chuyển sang ${nextModel}`);
+        continue;
+      }
+      console.error(`[gemini] mode=chat-edit model=${model} thất bại (${reason}), dừng fallback.`);
+      break;
+    }
+  }
+
+  if (
+    lastError instanceof SyntaxError ||
+    (lastError as { name?: string })?.name === "ZodError" ||
+    (lastError as Error)?.message === "empty"
+  ) {
+    throw new QuizApiError("AI trả về dữ liệu chỉnh sửa không đúng định dạng. Vui lòng thử lại.", 502);
+  }
+  throw mapError(lastError);
 }
 

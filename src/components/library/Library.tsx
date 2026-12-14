@@ -13,6 +13,7 @@ import {
   restoreQuiz,
   softDeleteQuiz,
 } from "@/lib/storage";
+import { MixQuizModal } from "./MixQuizModal";
 
 export function Library() {
   const { quizzes, setQuizzes, loading, error, reload } = useQuizzes();
@@ -20,6 +21,7 @@ export function Library() {
   const [tab, setTab] = useState<"active" | "trash">("active");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showMixModal, setShowMixModal] = useState(false);
   const [message, setMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -149,6 +151,14 @@ export function Library() {
               🗑 Thùng rác ({trashedQuizzes.length})
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowMixModal(true)}
+            disabled={busy || activeQuizzes.length === 0}
+            className="rounded-xl bg-ans-green px-3 py-2 font-extrabold hover:brightness-110 disabled:opacity-40"
+          >
+            🔀 Trộn đề
+          </button>
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
@@ -332,6 +342,16 @@ export function Library() {
             </ul>
           )}
         </div>
+      )}
+
+      {showMixModal && (
+        <MixQuizModal
+          quizzes={activeQuizzes}
+          onClose={() => setShowMixModal(false)}
+          onSavedToLibrary={(created) => {
+            setQuizzes((prev) => [created, ...prev]);
+          }}
+        />
       )}
     </div>
   );

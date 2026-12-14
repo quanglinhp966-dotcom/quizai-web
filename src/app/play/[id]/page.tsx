@@ -1,13 +1,32 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { PlayClient } from "@/components/play/PlayClient";
 import { useQuiz } from "@/hooks/useQuizzes";
+import { isMixedId, loadTempMixedQuiz } from "@/lib/mixQuiz";
+import type { Quiz } from "@/types/quiz";
 
 export default function PlayPage() {
   const { id } = useParams<{ id: string }>();
-  const { quiz, loading, error, reload } = useQuiz(id);
+  const isTempMixed = isMixedId(id);
+
+  // Không truy vấn Supabase nếu là đề trộn tạm (mixed-...)
+  const remote = useQuiz(isTempMixed ? undefined : id);
+
+  const [tempQuiz, setTempQuiz] = useState<Quiz | null>(null);
+  const [tempChecked, setTempChecked] = useState(false);
+
+  useEffect(() => {
+    if (!isTempMixed || !id) return;
+    setTempQuiz(loadTempMixedQuiz(id));
+    setTempChecked(true);
+  }, [id, isTempMixed]);
+
+  const loading = isTempMixed ? !tempChecked : remote.loading;
+  const error = isTempMixed ? null : remote.error;
+  const quiz = isTempMixed ? tempQuiz : remote.quiz;
 
   if (loading) {
     return (
@@ -25,7 +44,7 @@ export default function PlayPage() {
         <div className="mt-4 flex justify-center gap-3">
           <button
             type="button"
-            onClick={() => void reload()}
+            onClick={() => void remote.reload()}
             className="rounded-xl bg-white/15 px-4 py-2 font-bold hover:bg-white/25"
           >
             🔄 Thử lại
@@ -41,7 +60,11 @@ export default function PlayPage() {
   if (!quiz) {
     return (
       <div className="rounded-2xl bg-white/5 p-8 text-center">
-        <p className="text-lg font-bold">Không tìm thấy đề thi này.</p>
+        <p className="text-lg font-bold">
+          {isTempMixed
+            ? "Đề trộn tạm thời không còn tồn tại trong phiên trình duyệt này."
+            : "Không tìm thấy đề thi này."}
+        </p>
         <Link href="/" className="mt-3 inline-block rounded-xl bg-white px-4 py-2 font-bold text-brand-700">
           Về thư viện đề
         </Link>

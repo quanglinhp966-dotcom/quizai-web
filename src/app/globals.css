@@ -3,14 +3,18 @@
 :root {
   --background: #1e0a26;
   --foreground: #ffffff;
+  --quiz-bg: #1e0a26;
+  --quiz-surface: #2d1236;
+  --quiz-accent: #26890c;
+  --quiz-text: #ffffff;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
+  --color-background: var(--quiz-bg);
+  --color-foreground: var(--quiz-text);
   --font-sans: var(--font-nunito), ui-sans-serif, system-ui, sans-serif;
-  --color-brand-900: #1e0a26;
-  --color-brand-800: #2d1236;
+  --color-brand-900: var(--quiz-bg);
+  --color-brand-800: var(--quiz-surface);
   --color-brand-700: #461a42;
   --color-brand-600: #5c2a58;
   --color-brand-500: #7a3d75;
@@ -22,9 +26,60 @@
 
 body {
   min-height: 100vh;
-  background: linear-gradient(160deg, #1e0a26 0%, #461a42 100%) fixed;
-  color: var(--foreground);
+  background: linear-gradient(
+      160deg,
+      var(--quiz-bg) 0%,
+      color-mix(in srgb, var(--quiz-bg) 55%, var(--quiz-surface) 45%) 100%
+    )
+    fixed;
+  color: var(--quiz-text);
   font-family: var(--font-sans);
+  transition: background 0.25s ease, color 0.2s ease;
+}
+
+/* Nút nhấn chính dùng --quiz-accent, giữ nguyên màu xanh lá cho ô đáp án trong bài thi */
+.bg-ans-green:not([data-quiz-tile]) {
+  background-color: var(--quiz-accent);
+  color: #ffffff;
+}
+
+/* Đảm bảo độ tương phản rõ nét khi người dùng chọn nền sáng (ví dụ: Sáng Giấy) */
+[data-quiz-light="true"] .text-white {
+  color: var(--quiz-text);
+}
+[data-quiz-light="true"] .text-white\/70 {
+  color: color-mix(in srgb, var(--quiz-text) 72%, transparent);
+}
+[data-quiz-light="true"] .text-white\/60 {
+  color: color-mix(in srgb, var(--quiz-text) 62%, transparent);
+}
+[data-quiz-light="true"] .text-white\/50 {
+  color: color-mix(in srgb, var(--quiz-text) 52%, transparent);
+}
+[data-quiz-light="true"] .text-white\/80,
+[data-quiz-light="true"] .text-white\/85,
+[data-quiz-light="true"] .text-white\/90 {
+  color: color-mix(in srgb, var(--quiz-text) 88%, transparent);
+}
+[data-quiz-light="true"] .bg-white\/5 {
+  background-color: rgba(15, 23, 42, 0.04);
+}
+[data-quiz-light="true"] .bg-white\/10 {
+  background-color: rgba(15, 23, 42, 0.08);
+}
+[data-quiz-light="true"] .bg-white\/15 {
+  background-color: rgba(15, 23, 42, 0.12);
+}
+[data-quiz-light="true"] .border-white\/10,
+[data-quiz-light="true"] .border-white\/15,
+[data-quiz-light="true"] .border-white\/30 {
+  border-color: rgba(15, 23, 42, 0.15);
+}
+[data-quiz-light="true"] [data-quiz-tile] {
+  color: #ffffff;
+}
+[data-quiz-light="true"] [data-quiz-tile] .text-white\/60 {
+  color: rgba(255, 255, 255, 0.75);
 }
 
 @media (prefers-reduced-motion: reduce) {

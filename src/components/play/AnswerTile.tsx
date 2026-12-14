@@ -29,6 +29,7 @@ export function AnswerTile({
   return (
     <motion.button
       type="button"
+      data-quiz-tile="true"
       onClick={onClick}
       disabled={disabled || state === "hidden"}
       aria-label={`Đáp án ${OPTION_LABELS[index]}: ${text}`}

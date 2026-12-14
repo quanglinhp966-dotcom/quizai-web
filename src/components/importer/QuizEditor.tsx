@@ -3,12 +3,16 @@
 import { useState } from "react";
 import { nanoid } from "nanoid";
 import { validateQuiz } from "@/lib/schemas";
+import type { AllowedModel } from "@/lib/models";
 import type { Question } from "@/types/quiz";
 import { newQuestion, QuestionCard } from "./QuestionCard";
+import { QuizChatAssistant } from "./QuizChatAssistant";
 
 export function QuizEditor({
   initialTitle,
   initialQuestions,
+  description,
+  initialModel,
   saveLabel = "Lưu vào thư viện",
   onSave,
   onCancel,
@@ -20,6 +24,8 @@ export function QuizEditor({
   continueLabel?: string;
   onSaveAndContinue?: (title: string, questions: Question[]) => void | Promise<void>;
   notice?: string;
+  description?: string;
+  initialModel?: AllowedModel;
   initialTitle: string;
   initialQuestions: Question[];
   saveLabel?: string;
@@ -168,6 +174,14 @@ export function QuizEditor({
           {saving ? "⏳ Đang lưu…" : `💾 ${saveLabel}`}
         </button>
       </div>
+
+      <QuizChatAssistant
+        title={title}
+        description={description}
+        questions={questions}
+        initialModel={initialModel}
+        onApplyQuestions={setQuestions}
+      />
     </div>
   );
 }

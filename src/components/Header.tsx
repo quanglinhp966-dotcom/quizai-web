@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ThemeButton } from "@/components/ThemeProvider";
 
 export function Header() {
   return (
@@ -15,6 +16,7 @@ export function Header() {
           <Link href="/import" className="rounded-lg bg-white px-3 py-2 text-brand-700 hover:bg-white/90">
             ✨ Tạo đề bằng AI
           </Link>
+          <ThemeButton />
         </nav>
       </div>
     </header>
