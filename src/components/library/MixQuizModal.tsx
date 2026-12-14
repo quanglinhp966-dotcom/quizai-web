@@ -6,6 +6,8 @@ import { buildMixedQuestions, saveTempMixedQuiz, type MixStrategy } from "@/lib/
 import { createQuiz } from "@/lib/storage";
 import type { Quiz } from "@/types/quiz";
 
+const DEFAULT_MIX_COUNT = 40;
+
 export function MixQuizModal({
   quizzes,
   onClose,
@@ -21,7 +23,7 @@ export function MixQuizModal({
   const [selectedIds, setSelectedIds] = useState<string[]>(() => selectable.map((q) => q.id));
   const [countInput, setCountInput] = useState<number>(() => {
     const total = selectable.reduce((s, q) => s + q.questions.length, 0);
-    return Math.min(20, total || 1);
+    return Math.min(DEFAULT_MIX_COUNT, total || 1);
   });
   const [shuffleQuestions, setShuffleQuestions] = useState(true);
   const [shuffleOptions, setShuffleOptions] = useState(true);
@@ -52,7 +54,7 @@ export function MixQuizModal({
       if (nextTotal > 0 && countInput > nextTotal) {
         setCountInput(nextTotal);
       } else if (nextTotal > 0 && countInput <= 0) {
-        setCountInput(Math.min(20, nextTotal));
+        setCountInput(Math.min(DEFAULT_MIX_COUNT, nextTotal));
       }
       return next;
     });
@@ -65,7 +67,7 @@ export function MixQuizModal({
       const allIds = selectable.map((q) => q.id);
       const nextTotal = selectable.reduce((s, q) => s + q.questions.length, 0);
       setSelectedIds(allIds);
-      setCountInput((prev) => (prev <= 0 ? Math.min(20, nextTotal) : Math.min(prev, nextTotal)));
+      setCountInput((prev) => (prev <= 0 ? Math.min(DEFAULT_MIX_COUNT, nextTotal) : Math.min(prev, nextTotal)));
     }
   }
 
