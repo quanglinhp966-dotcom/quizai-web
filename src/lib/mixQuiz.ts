@@ -88,6 +88,50 @@ export function buildMixedQuestions(opts: {
   );
 }
 
+/**
+ * Phân tích chuỗi khoảng số thứ tự 1-based (vd: "1-10, 15, 20-22")
+ * thành mảng chỉ số 0-based hợp lệ, không trùng, đã sắp xếp tăng dần.
+ */
+export function parseQuestionRange(input: string, max: number): number[] {
+  if (max <= 0) return [];
+  const result = new Set<number>();
+  const tokens = input.split(/[,;\s]+/).filter(Boolean);
+  for (const token of tokens) {
+    const rangeMatch = /^(\d+)\s*[-–—]\s*(\d+)$/.exec(token);
+    if (rangeMatch) {
+      let start = Number(rangeMatch[1]);
+      let end = Number(rangeMatch[2]);
+      if (start > end) [start, end] = [end, start];
+      const clampedStart = Math.max(1, start);
+      const clampedEnd = Math.min(max, end);
+      for (let n = clampedStart; n <= clampedEnd; n++) {
+        result.add(n - 1);
+      }
+      continue;
+    }
+    if (/^\d+$/.test(token)) {
+      const n = Number(token);
+      if (n >= 1 && n <= max) result.add(n - 1);
+    }
+  }
+  return Array.from(result).sort((a, b) => a - b);
+}
+
+/** Gom các câu chọn thủ công thành bộ đề mới với id duy nhất cho từng câu */
+export function buildManualMixedQuestions(opts: {
+  questions: Question[];
+  shuffleQuestions: boolean;
+  shuffleOptions: boolean;
+}): Question[] {
+  if (opts.questions.length === 0) return [];
+  const ordered = opts.shuffleQuestions ? shuffleArray(opts.questions) : [...opts.questions];
+  return ordered.map((q) =>
+    opts.shuffleOptions
+      ? shuffleQuestionOptions(q)
+      : { ...q, id: nanoid(10), options: [...q.options] as Question["options"] },
+  );
+}
+
 export function saveTempMixedQuiz(title: string, questions: Question[]): Quiz {
   const now = Date.now();
   const quiz: Quiz = {
